@@ -54,9 +54,30 @@ async function request(path, { method = "GET", body, auth } = {}) {
   return normalize(data);
 }
 
+// Render's free tier puts the backend to sleep after ~15 minutes idle, and
+// the first request after that can take 30-50s to wake it up (or fail
+// outright while it's spinning up). Without a retry, that single failed
+// request would make the app fall back to old local placeholder data for
+// the whole session — meaning different visitors could see completely
+// different products/images depending on whether they happened to be the
+// one to wake the backend up. Retrying with backoff gives the backend a
+// real chance to come online before we give up and show stale local data.
+async function requestWithRetry(path, options, attempts = 6, delayMs = 5000) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await request(path, options);
+    } catch (err) {
+      lastErr = err;
+      if (i < attempts - 1) await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  throw lastErr;
+}
+
 export const api = {
   // --- products ---
-  getProducts: () => request("/products"),
+  getProducts: () => requestWithRetry("/products"),
   getProduct: (id) => request(`/products/${id}`),
   createProduct: (product) => request("/products", { method: "POST", body: product, auth: "admin" }),
   updateProduct: (id, updates) => request(`/products/${id}`, { method: "PUT", body: updates, auth: "admin" }),
@@ -65,7 +86,7 @@ export const api = {
   deleteReview: (productId, reviewIndex) => request(`/products/${productId}/reviews/${reviewIndex}`, { method: "DELETE", auth: "admin" }),
 
   // --- offers ---
-  getOffers: () => request("/offers"),
+  getOffers: () => requestWithRetry("/offers"),
   createOffer: (offer) => request("/offers", { method: "POST", body: offer, auth: "admin" }),
   updateOffer: (id, updates) => request(`/offers/${id}`, { method: "PUT", body: updates, auth: "admin" }),
   deleteOffer: (id) => request(`/offers/${id}`, { method: "DELETE", auth: "admin" }),
